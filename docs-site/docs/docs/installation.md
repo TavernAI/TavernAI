@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Install TavernAI 2 on Windows, Linux, or a VPS.
+description: Install TavernAI 2 on Windows, Linux, a VPS, or Docker.
 sidebar:
   order: 20
 ---
@@ -109,6 +109,10 @@ cd ~/TavernAI
 ./updater/update.sh
 sudo systemctl start tavernai
 ```
+
+## Docker
+
+To run TavernAI in Docker, for example on a NAS or unRAID, see [Docker](/docs/docker/).
 
 ## How to run on a phone
 

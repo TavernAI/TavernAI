@@ -39,6 +39,10 @@ cd ~/TavernAI
 
 If you installed TavernAI somewhere else, run `updater/update.sh` from that folder.
 
+## Docker update
+
+In Docker, update by pulling the new image and recreating the container. The update button in the interface does not work there. See [Docker](/docs/docker/#updating).
+
 ## What to back up
 
 Back up the whole `user_data` folder.
