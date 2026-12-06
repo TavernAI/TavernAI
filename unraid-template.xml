@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<!-- unRAID Docker template for TavernAI.
+     Manual install: save this file as
+     /boot/config/plugins/dockerMan/templates-user/tavernai.xml
+     then Docker > Add Container > Template: TavernAI. -->
+<Container version="2">
+  <Name>TavernAI</Name>
+  <Repository>ghcr.io/tavernai/tavernai:latest</Repository>
+  <Registry>https://github.com/TavernAI/TavernAI/pkgs/container/tavernai</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/TavernAI/TavernAI/issues</Support>
+  <Project>https://tavernai.net</Project>
+  <Overview>TavernAI 2: an AI roleplay chat platform with an advanced prompting system. Connects to AI providers or local backends (Ollama, LM Studio, KoboldCpp), and can run GGUF models itself on the CPU.</Overview>
+  <Category>Tools: Productivity:</Category>
+  <WebUI>http://[IP]:[PORT:8800]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/TavernAI/TavernAI/main/unraid-template.xml</TemplateURL>
+  <Icon>https://tavernai.net/icon.png</Icon>
+  <ExtraParams>--user 99:100</ExtraParams>
+  <PostArgs/>
+  <Config Name="WebUI Port" Target="8800" Default="8800" Mode="tcp" Description="Web UI port" Type="Port" Display="always" Required="true" Mask="false">8800</Config>
+  <Config Name="User Data" Target="/app/user_data" Default="/mnt/user/appdata/tavernai/user_data" Mode="rw" Description="Database, chats, cards, imported files and images" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/tavernai/user_data</Config>
+  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/tavernai/config" Mode="rw" Description="config.yaml and login keys" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/tavernai/config</Config>
+  <Config Name="Models" Target="/app/models" Default="/mnt/user/appdata/tavernai/models" Mode="rw" Description="GGUF models for local generation. Can point to a shared models folder" Type="Path" Display="always" Required="false" Mask="false">/mnt/user/appdata/tavernai/models</Config>
+</Container>

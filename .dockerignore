@@ -1,0 +1,3 @@
+# Nothing from the repository is needed in the build context: the app is
+# downloaded from the GitHub release during the build.
+*
