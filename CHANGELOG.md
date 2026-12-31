@@ -1,4 +1,31 @@
 ﻿# TavernAI 2 Changelog
+## [2.6.0] - 2026-12-31
+### Added
+* Added **message ranges for Virtual Chat sources**, allowing you to include or exclude specific in-world timeline intervals from each source chat.
+  * Per-source **range mode**: **exclude** (full chat minus ranges) or **include** (only the selected ranges).
+  * Range boundaries are based on **Ordering Formats** (ordering keys), with optional open-ended start/end.
+  * Added a dedicated **Range editor** in the Virtual Chat UI.
+* Added scripting access to Virtual Chat information through **`TAI.chat`**.
+  * `TAI.chat.isVirtual` — whether the current chat is a Virtual Chat.
+  * `TAI.chat.sources` — source chat list and per-source participation / context flags.
+* Added Google AI model presets:
+  * **Nano Banana 3** image generation, and updated **Nano Banana 2.1** presets.
+  * **Gemini 4 Carbon / Hydrogen / Neon** and **Gemini Helium**.
+* Added OpenAI model presets:
+  * Text: **gpt-6.2-astra**, **gpt-6.3-astra**, **gpt-6.2-sol**.
+  * Image: **gpt-image-2.6-sunburst** and **gpt-image-2.6-flare**.
+* Moonshot (Kimi): added **Kimi K3.2 Flash** model preset (**kimi-k3.2-flash**).
+* Added a **Messages per load** chat setting to control how many messages are fetched per **Load more** click (opening a chat still loads 50). The setting syncs between windows/tabs.
+* Added **Up/Down message edge navigation buttons** in the chat header (next to the Connect button) to jump to the nearest off-screen message edge.
+  * Can be disabled in **General Settings → Chat → Chat display**.
+
+### Improved
+* Improved OpenAI image generation by adding additional supported output resolutions.
+* Virtual Chats: source chat chips now have compact, non-intrusive indicators for key per-source flags (append / include in context / ranges).
+  * Indicators are hidden when the source chat is disabled.
+  * "Include messages in context" was moved above "Add new messages to this chat", because context inclusion has higher priority for the user workflow and should be the first, most prominent toggle.
+* Virtual Chats: message counter now reflects the **real total** message count of the Virtual Chat view (not just the currently loaded window).
+
 ## [2.5.3] - 2026-10-30
 ### Added
 * Added **gpt-6.1-terra** for **OpenAI**.
