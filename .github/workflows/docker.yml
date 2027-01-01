@@ -1,0 +1,354 @@
+# Builds the container image from a release's Linux tarball, tests it, and
+# publishes it to ghcr.io/tavernai/tavernai. Runs when a release is published,
+# when the daily base image check (docker-base-check.yml) sees a new base image,
+# and by hand (Actions > Docker Image (CPU) > Run workflow).
+name: Docker Image (CPU)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to package (e.g. v2.5.3)
+        required: true
+      latest:
+        description: Also move the "latest" tag (for the newest release)
+        type: boolean
+        default: false
+      base_image:
+        description: Build on this base image instead of ubuntu:latest (e.g. ubuntu:26.04)
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+  # To open (and close) issues about the test model and the base image.
+  issues: write
+  # To re-enable the daily base image check if GitHub disabled it.
+  actions: write
+
+concurrency:
+  group: docker-${{ github.event.release.tag_name || inputs.tag }}
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  # The image is always built from TavernAI's own releases (also when the
+  # workflow runs in a fork).
+  RELEASES_REPO: TavernAI/TavernAI
+  # The base image to follow: the current Ubuntu LTS release.
+  LATEST_BASE: ${{ inputs.base_image || 'ubuntu:latest' }}
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Build with the Dockerfile from the default branch, not the
+          # release tag, so fixes to it apply to every release.
+          ref: ${{ github.event.repository.default_branch }}
+
+      # ghcr.io/<owner>/tavernai (ghcr.io/tavernai/tavernai here). Image names
+      # must be lowercase; deriving it from the owner lets forks test the workflow.
+      - name: Set image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/tavernai" >> "$GITHUB_ENV"
+
+      # GitHub disables scheduled workflows after 60 days without repository
+      # activity. Every release turns the daily base image check back on.
+      - name: Re-enable the daily base image check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow enable docker-base-check.yml --repo "$GITHUB_REPOSITORY" || true
+
+      # Release files are attached by hand, possibly after the release is
+      # published: wait for the Linux tarball to finish uploading.
+      - name: Wait for the Linux release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 30); do
+            if gh api "repos/${RELEASES_REPO}/releases/tags/${TAG}" \
+                 --jq '.assets[] | select(.state == "uploaded") | .name' \
+               | grep -q 'linux-x64\.tar\.gz$'; then
+              exit 0
+            fi
+            echo "Waiting for the linux-x64 tarball on ${TAG} (${i}/30)..."
+            sleep 60
+          done
+          echo "::error::No linux-x64 tarball on release ${TAG} after 30 minutes"
+          exit 1
+
+      # A tiny model for the smoke test to load. Without one the image can't be
+      # tested, so the run fails: a delayed update is better than a broken one.
+      - name: Get the test model
+        id: model
+        env:
+          # stories260K from llama2.c (MIT), 1.2 MB. Two exports of it, each
+          # pinned to a fixed revision, tried in order.
+          MODEL_URLS: >-
+            https://huggingface.co/ggml-org/tiny-llamas/resolve/99dd1a73db5a37100bd4ae633f4cfce6560e1567/stories260K.gguf
+            https://huggingface.co/ggml-org/models-moved/resolve/499bc8821c6b12b4e53c5bffcb21ec206f212d81/tinyllamas/stories260K.gguf
+          # SHA-256s of known-good GGUF exports of that model (both load in TavernAI).
+          MODEL_SHA256S: >-
+            047bf46455a544931cff6fef14d7910154c56afbc23ab1c5e56a72e69912c04b
+            270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d
+        run: |
+          # If both URLs are gone, look for one of the known-good files
+          # (matching SHA-256, any name) in other Hugging Face repositories.
+          find_model() {
+            for term in stories260K tiny-llamas; do
+              curl -sfL --retry 3 --retry-delay 10 --retry-all-errors \
+                "https://huggingface.co/api/models?search=$term&limit=50" | jq -r '.[].id'
+            done | sort -u |
+            while read -r repo; do
+              path=$(curl -sfL --retry 3 --retry-delay 10 --retry-all-errors \
+                "https://huggingface.co/api/models/$repo/tree/main?recursive=true" |
+                jq -r --arg shas "$MODEL_SHA256S" '($shas | split(" ")) as $known
+                  | first(.[] | select((.lfs.oid // "") as $oid | $known | index($oid) != null) | .path) // empty')
+              if [ -n "$path" ]; then
+                echo "https://huggingface.co/$repo/resolve/main/$path"
+                break
+              fi
+            done
+          }
+          download() { curl -fsSL --retry 3 --retry-delay 10 --retry-all-errors -o test-model.gguf "$1"; }
+          # ok: a pinned URL worked; fallback: found by searching; missing: not found.
+          state=missing
+          for url in $MODEL_URLS; do
+            if download "$url"; then
+              state=ok
+              break
+            fi
+            echo "::warning::Test model download failed: $url"
+          done
+          if [ "$state" = missing ]; then
+            url=$(find_model || true)
+            if [ -n "$url" ] && download "$url"; then
+              echo "::warning::Both test model URLs failed; used $url instead. Consider updating MODEL_URLS."
+              state=fallback
+            else
+              url=""
+            fi
+          fi
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          if [ "$state" = missing ]; then
+            echo "::error::Test model not found. Update MODEL_URLS and MODEL_SHA256S in this workflow."
+            exit 1
+          fi
+          sha=$(sha256sum test-model.gguf | cut -d' ' -f1)
+          case " $MODEL_SHA256S " in
+            *" $sha "*) echo "Test model checksum OK ($sha)" ;;
+            *) echo "::error::Test model checksum $sha is not one of the known-good ones"; exit 1 ;;
+          esac
+
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          # Plain tags are the CPU image; the -cpu tags are aliases for it, so
+          # GPU images can later use -cuda and -vulkan the same way.
+          tags: |
+            type=semver,pattern={{version}},value=${{ env.TAG }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ env.TAG }}
+            type=semver,pattern={{major}},value=${{ env.TAG }}
+            type=raw,value=latest,enable=${{ (github.event_name == 'release' && !github.event.release.prerelease) || inputs.latest == true }}
+            type=semver,pattern={{version}},value=${{ env.TAG }},suffix=-cpu
+            type=semver,pattern={{major}}.{{minor}},value=${{ env.TAG }},suffix=-cpu
+            type=semver,pattern={{major}},value=${{ env.TAG }},suffix=-cpu
+            type=raw,value=cpu,enable=${{ (github.event_name == 'release' && !github.event.release.prerelease) || inputs.latest == true }}
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Pin the latest base to its current digest, and find the base the
+      # published image was built on: the last base that passed these tests.
+      - name: Resolve base images
+        id: base
+        run: |
+          digest() { docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' | jq -r .digest; }
+          latest="${LATEST_BASE%@*}@$(digest "$LATEST_BASE")"
+          # Always what ubuntu:latest is now (even when base_image overrides the
+          # base): the daily base image check compares against this.
+          ubuntu_latest_digest=$(digest ubuntu:latest)
+          previous=$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{json .Image}}' 2> /dev/null |
+            jq -r 'if has("config") then . else .["linux/amd64"] end | .config.Labels["org.opencontainers.image.base.name"] // empty' || true)
+          os() { docker run --rm --pull always "$1" sh -c '. /etc/os-release && echo "$PRETTY_NAME"' 2> /dev/null || echo "unknown"; }
+          {
+            echo "ubuntu_latest_digest=$ubuntu_latest_digest"
+            echo "latest=$latest"
+            echo "latest_os=$(os "$latest")"
+            echo "previous=$previous"
+            if [ -n "$previous" ]; then echo "previous_os=$(os "$previous")"; fi
+          } >> "$GITHUB_OUTPUT"
+          echo "Latest base: $latest"
+          echo "Previous base: ${previous:-none (no published image yet)}"
+
+      # Build once on the latest base and load it locally, so it can be tested
+      # before anything is pushed.
+      - name: Build on the latest base
+        id: build_latest
+        continue-on-error: true
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          build-args: |
+            TAVERNAI_VERSION=${{ env.TAG }}
+            TAVERNAI_REPO=${{ env.RELEASES_REPO }}
+            BASE_IMAGE=${{ steps.base.outputs.latest }}
+            BASE_LATEST_DIGEST=${{ steps.base.outputs.ubuntu_latest_digest }}
+          load: true
+          tags: tavernai:test
+
+      - name: Smoke test on the latest base
+        id: smoke_latest
+        if: steps.build_latest.outcome == 'success'
+        continue-on-error: true
+        run: bash .github/docker/smoke-test.sh tavernai:test test-model.gguf
+
+      # If the latest base failed, retry on the published image's base. If that
+      # passes, the new base is the problem: publish on the old one (tested) and
+      # open an issue. If it fails too, the problem is elsewhere: fail the run.
+      - name: Choose the base
+        id: choose
+        env:
+          BUILD: ${{ steps.build_latest.outcome }}
+          SMOKE: ${{ steps.smoke_latest.outcome }}
+          LATEST: ${{ steps.base.outputs.latest }}
+          PREVIOUS: ${{ steps.base.outputs.previous }}
+        run: |
+          if [ "$BUILD" = success ] && [ "$SMOKE" = success ]; then
+            echo "state=ok" >> "$GITHUB_OUTPUT"
+            echo "base=$LATEST" >> "$GITHUB_OUTPUT"
+          elif [ -n "$PREVIOUS" ] && [ "$PREVIOUS" != "$LATEST" ]; then
+            echo "::warning::The image failed on the latest base ($LATEST); retrying on the published image's base ($PREVIOUS)."
+            echo "state=retry" >> "$GITHUB_OUTPUT"
+            echo "base=$PREVIOUS" >> "$GITHUB_OUTPUT"
+            if [ "$BUILD" != success ]; then failed="failed to build"; else failed="failed the smoke test"; fi
+            echo "failed_step=$failed" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::The image failed on $LATEST, and there is no other known-good base to retry on."
+            exit 1
+          fi
+
+      - name: Build on the previous base
+        if: steps.choose.outputs.state == 'retry'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          build-args: |
+            TAVERNAI_VERSION=${{ env.TAG }}
+            TAVERNAI_REPO=${{ env.RELEASES_REPO }}
+            BASE_IMAGE=${{ steps.choose.outputs.base }}
+            BASE_LATEST_DIGEST=${{ steps.base.outputs.ubuntu_latest_digest }}
+          load: true
+          tags: tavernai:test-previous
+
+      - name: Smoke test on the previous base
+        if: steps.choose.outputs.state == 'retry'
+        run: bash .github/docker/smoke-test.sh tavernai:test-previous test-model.gguf
+
+      # Reuses the tested build from the cache. The labels record the base used
+      # and the latest base's digest, which the daily base image check reads.
+      - name: Push
+        id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          build-args: |
+            TAVERNAI_VERSION=${{ env.TAG }}
+            TAVERNAI_REPO=${{ env.RELEASES_REPO }}
+            BASE_IMAGE=${{ steps.choose.outputs.base }}
+            BASE_LATEST_DIGEST=${{ steps.base.outputs.ubuntu_latest_digest }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+      # Keeps one issue open while the test model has to be found by searching
+      # (or can't be found), and closes it once that's no longer needed. The
+      # issue texts are in .github/docker/issues/.
+      - name: Report test model problems
+        if: ${{ !cancelled() && steps.model.outputs.state != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ steps.model.outputs.state }}
+          MODEL_URL: ${{ steps.model.outputs.url }}
+          # When to open an issue about the test model:
+          #   fallback: when the pinned MODEL_URLS fail, even if searching finds the model
+          #   missing:  only when no copy of the model can be found at all (the run
+          #             also fails then, so the image isn't published)
+          ISSUE_ON: fallback
+        run: |
+          case "$ISSUE_ON:$STATE" in
+            fallback:fallback | fallback:missing | missing:missing) problem=true ;;
+            *) problem=false ;;
+          esac
+          export RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          issue=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+            --search '"docker-ci:test-model" in:body' --json number --jq '.[0].number // empty')
+
+          if [ "$problem" = true ] && [ -z "$issue" ]; then
+            export MODEL_URL PINNED_URL=""
+            if [ "$STATE" = fallback ]; then
+              # Suggest the found file pinned to its repository's current revision.
+              repo=$(echo "$MODEL_URL" | sed -E 's#https://huggingface.co/([^/]+/[^/]+)/resolve/[^/]+/.*#\1#')
+              path=$(echo "$MODEL_URL" | sed -E 's#https://huggingface.co/[^/]+/[^/]+/resolve/[^/]+/##')
+              rev=$(curl -sfL "https://huggingface.co/api/models/$repo" | jq -r '.sha // empty')
+              PINNED_URL="https://huggingface.co/$repo/resolve/${rev:-main}/$path"
+            fi
+            # shellcheck disable=SC2016  # the variable names are for envsubst, not the shell
+            envsubst '$MODEL_URL $PINNED_URL $RUN_URL' < ".github/docker/issues/test-model-$STATE.md" > issue.md
+            printf '\n<!-- docker-ci:test-model -->\n' >> issue.md
+            gh label create docker-ci --color ededed --description "Docker image workflow" 2> /dev/null || true
+            gh issue create --repo "$GITHUB_REPOSITORY" --label docker-ci \
+              --title "$(head -n 1 issue.md)" --body "$(tail -n +3 issue.md)"
+          elif [ "$problem" = false ] && [ -n "$issue" ]; then
+            if [ "$STATE" = ok ]; then
+              resolved="the test model was downloaded from a pinned URL again: $MODEL_URL"
+            else
+              resolved="a copy of the test model was found again, at $MODEL_URL"
+            fi
+            gh issue close "$issue" --repo "$GITHUB_REPOSITORY" --comment "Resolved in $RUN_URL: $resolved"
+          fi
+
+      # Keeps one issue open while the latest base image breaks the build, and
+      # closes it once the image builds and passes on the latest base again.
+      - name: Report base image problems
+        if: ${{ !cancelled() && steps.push.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ steps.choose.outputs.state }}
+          FAILED_STEP: ${{ steps.choose.outputs.failed_step }}
+          LATEST_BASE: ${{ steps.base.outputs.latest }}
+          LATEST_OS: ${{ steps.base.outputs.latest_os }}
+          PREVIOUS_BASE: ${{ steps.base.outputs.previous }}
+          PREVIOUS_OS: ${{ steps.base.outputs.previous_os }}
+        run: |
+          export RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          export FAILED_STEP LATEST_BASE LATEST_OS PREVIOUS_BASE PREVIOUS_OS
+          issue=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+            --search '"docker-ci:base-image" in:body' --json number --jq '.[0].number // empty')
+
+          if [ "$STATE" = retry ] && [ -z "$issue" ]; then
+            # shellcheck disable=SC2016  # the variable names are for envsubst, not the shell
+            envsubst '$FAILED_STEP $LATEST_BASE $LATEST_OS $PREVIOUS_BASE $PREVIOUS_OS $RUN_URL' \
+              < .github/docker/issues/base-image-fallback.md > issue.md
+            printf '\n<!-- docker-ci:base-image -->\n' >> issue.md
+            gh label create docker-ci --color ededed --description "Docker image workflow" 2> /dev/null || true
+            gh issue create --repo "$GITHUB_REPOSITORY" --label docker-ci \
+              --title "$(head -n 1 issue.md)" --body "$(tail -n +3 issue.md)"
+          elif [ "$STATE" = ok ] && [ -n "$issue" ]; then
+            gh issue close "$issue" --repo "$GITHUB_REPOSITORY" \
+              --comment "Resolved in $RUN_URL: the image built and passed the smoke test on the latest base image again, \`$LATEST_BASE\` ($LATEST_OS)."
+          fi

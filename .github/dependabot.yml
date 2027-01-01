@@ -1,0 +1,8 @@
+# Opens a pull request when a GitHub Action used in .github/workflows has a new
+# version, so the Docker workflow doesn't break when old versions are retired.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

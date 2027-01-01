@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Repository profile for unRAID Community Applications (see unraid-template.xml). -->
+<CommunityApplications>
+  <Profile>Official TavernAI 2 container image: the TavernAI server and web interface, built from each Linux release. Support: https://github.com/TavernAI/TavernAI/issues</Profile>
+  <Icon>https://tavernai.net/icon.png</Icon>
+  <WebPage>https://tavernai.net</WebPage>
+</CommunityApplications>

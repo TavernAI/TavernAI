@@ -1,0 +1,59 @@
+# Checks once a day whether ubuntu:latest has a new digest, for example because
+# Canonical published an out-of-cycle security update or a new LTS release. If
+# it has, it rebuilds TavernAI's newest release on it (docker.yml), so the
+# published image picks up base image fixes without waiting for a TavernAI
+# release. If the base hasn't changed, nothing is built or published.
+#
+# GitHub disables scheduled workflows after 60 days without repository activity;
+# docker.yml re-enables this one on every release.
+name: Docker Ubuntu Base Image Check
+
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild even if the base image hasn't changed
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: read
+  # To start docker.yml.
+  actions: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compare the base image digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/tavernai"
+          current=$(docker buildx imagetools inspect ubuntu:latest --format '{{json .Manifest}}' | jq -r .digest)
+          # What ubuntu:latest was when the published image was built.
+          built=$(docker buildx imagetools inspect "$image:latest" --format '{{json .Image}}' 2> /dev/null |
+            jq -r 'if has("config") then . else .["linux/amd64"] end | .config.Labels["net.tavernai.image.base.latest-digest"] // empty' || true)
+          echo "ubuntu:latest now:        $current"
+          echo "ubuntu:latest when built: ${built:-unknown}"
+          if [ -z "$built" ] && [ "$FORCE" != true ]; then
+            echo "The published image doesn't record its base yet; the next release will."
+            exit 0
+          fi
+          if [ "$current" = "$built" ] && [ "$FORCE" != true ]; then
+            echo "The base image hasn't changed; nothing to do."
+            exit 0
+          fi
+          tag=$(gh api repos/TavernAI/TavernAI/releases/latest --jq .tag_name)
+          echo "Rebuilding $tag on the new base image."
+          gh workflow run docker.yml --repo "$GITHUB_REPOSITORY" -f tag="$tag" -f latest=true

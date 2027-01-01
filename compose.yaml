@@ -1,0 +1,27 @@
+services:
+  tavernai:
+    image: ghcr.io/tavernai/tavernai:latest
+    container_name: tavernai
+    restart: unless-stopped
+    # Your user and group IDs (run `id -u` and `id -g`). This user must be able
+    # to write to ./user_data and ./config: create them yourself before the
+    # first start (`mkdir -p user_data config models`), otherwise Docker creates
+    # them owned by root.
+    user: "1000:1000"
+    ports:
+      - "8800:8800"
+    # environment:
+    #   TZ: "Europe/Berlin"
+    volumes:
+      # Database, chats, cards, imported files, images
+      - ./user_data:/app/user_data
+      # config.yaml and login keys
+      - ./config:/config
+      # GGUF models for local generation; can be a shared folder, and can be
+      # read-only (:ro) unless you download models from the interface
+      - ./models:/app/models
+    # Uncomment to reach Ollama, LM Studio, KoboldCpp etc. running on the Docker
+    # host at http://host.docker.internal:<port> (needed on Linux; built into
+    # Docker Desktop).
+    # extra_hosts:
+    #   - "host.docker.internal:host-gateway"
